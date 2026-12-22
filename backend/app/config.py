@@ -1,6 +1,4 @@
-import hashlib
 import os
-import secrets
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -8,27 +6,19 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
 
-def _resolve_jwt_secret() -> str:
-    env_secret = os.getenv("JWT_SECRET", "").strip()
-    if env_secret:
-        return env_secret
-    if os.getenv("VERCEL"):
-        # Derive a stable per-project fallback across stateless Vercel invocations
-        # if JWT_SECRET was not yet configured in Vercel Environment Variables.
-        seed = (
-            os.getenv("VERCEL_PROJECT_PRODUCTION_URL")
-            or os.getenv("VERCEL_URL")
-            or "wattwise-vercel"
-        )
-        return hashlib.sha256(seed.encode("utf-8")).hexdigest()
-    return secrets.token_urlsafe(32)
+def _resolve_secret_key() -> str:
+    return (
+        os.environ.get("SECRET_KEY")
+        or os.environ.get("JWT_SECRET")
+        or "wattwise-default-secret-key"
+    ).strip()
 
 
 def _resolve_database_path() -> str:
-    env_db = os.getenv("DATABASE_PATH", "").strip()
+    env_db = os.environ.get("DATABASE_PATH", "").strip()
     if env_db:
         return env_db
-    if os.getenv("VERCEL"):
+    if os.environ.get("VERCEL"):
         # Vercel serverless code directories are read-only; /tmp is writable.
         return "/tmp/wattwise.db"
     return str(BASE_DIR / "wattwise.db")
@@ -54,9 +44,10 @@ def _resolve_cors_origins() -> list[str]:
 
 
 class Settings:
-    """Application configuration loaded strictly from environment variables."""
+    """Application configuration loaded from environment variables."""
 
-    JWT_SECRET: str = _resolve_jwt_secret()
+    SECRET_KEY: str = _resolve_secret_key()
+    JWT_SECRET: str = SECRET_KEY
     JWT_ALGORITHM: str = "HS256"
     JWT_EXPIRE_MINUTES: int = int(os.getenv("JWT_EXPIRE_MINUTES", str(60 * 24 * 7)))
 

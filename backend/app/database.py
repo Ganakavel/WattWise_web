@@ -1,13 +1,27 @@
+import os
+import secrets
 import sqlite3
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
+import bcrypt
+
 from app.config import settings
+
+_initialized_db_paths: set[str] = set()
+_initializing_db_paths: set[str] = set()
 
 
 def get_db_path() -> str:
-    path = Path(settings.DATABASE_PATH)
+    env_db = os.environ.get("DATABASE_PATH", "").strip()
+    if env_db:
+        path = Path(env_db)
+    elif os.environ.get("VERCEL"):
+        path = Path("/tmp/wattwise.db")
+    else:
+        path = Path(settings.DATABASE_PATH)
     if not path.is_absolute():
         path = Path(__file__).resolve().parent.parent / path
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -16,7 +30,13 @@ def get_db_path() -> str:
 
 @contextmanager
 def get_db() -> Iterator[sqlite3.Connection]:
-    conn = sqlite3.connect(get_db_path(), timeout=15.0, check_same_thread=False)
+    db_path = get_db_path()
+    if (
+        (db_path not in _initialized_db_paths or not os.path.exists(db_path))
+        and db_path not in _initializing_db_paths
+    ):
+        init_db()
+    conn = sqlite3.connect(db_path, timeout=15.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
     try:
@@ -30,6 +50,18 @@ def get_db() -> Iterator[sqlite3.Connection]:
 
 
 def init_db() -> None:
+    db_path = get_db_path()
+    if db_path in _initializing_db_paths:
+        return
+    _initializing_db_paths.add(db_path)
+    try:
+        _run_init_schema(db_path)
+        _initialized_db_paths.add(db_path)
+    finally:
+        _initializing_db_paths.discard(db_path)
+
+
+def _run_init_schema(_db_path: str) -> None:
     with get_db() as conn:
         conn.executescript(
             """
@@ -183,3 +215,28 @@ def init_db() -> None:
         for col_name, col_def in migrations:
             if col_name not in existing_cols:
                 conn.execute(f"ALTER TABLE users ADD COLUMN {col_name} {col_def}")
+
+        # Seed a default user automatically on fresh serverless DB startup when empty
+        user_count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        if user_count == 0:
+            ist = timezone(timedelta(hours=5, minutes=30))
+            now_iso = datetime.now(ist).isoformat(timespec="seconds")
+            pw_hash = bcrypt.hashpw(b"WattWise@123", bcrypt.gensalt()).decode("utf-8")
+            conn.execute(
+                """
+                INSERT INTO users (
+                    email, password_hash, full_name, home_name, city,
+                    meter_api_key, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "demo@wattwise.in",
+                    pw_hash,
+                    "WattWise Home",
+                    "Chennai Smart Home",
+                    "Chennai",
+                    f"ww_{secrets.token_hex(16)}",
+                    now_iso,
+                ),
+            )

@@ -1,7 +1,23 @@
 const TOKEN_KEY = 'wattwise_jwt';
-const API_BASE = (
-  ((import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL || '')
+
+const ENV_API_URL = (
+  (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_URL ||
+  (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL ||
+  '/api'
 ).replace(/\/$/, '');
+
+export function resolveApiUrl(path: string): string {
+  if (path.startsWith('http://') || path.startsWith('https://')) {
+    return path;
+  }
+  if (!ENV_API_URL || ENV_API_URL === '/api') {
+    return path.startsWith('/api') ? path : `/api${path.startsWith('/') ? '' : '/'}${path}`;
+  }
+  if (ENV_API_URL.endsWith('/api') && path.startsWith('/api')) {
+    return `${ENV_API_URL}${path.slice(4)}`;
+  }
+  return `${ENV_API_URL}${path.startsWith('/') ? '' : '/'}${path}`;
+}
 
 export function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
@@ -32,10 +48,13 @@ export async function apiFetch<T = unknown>(
     headers.set('Content-Type', 'application/json');
   }
 
-  const targetUrl = path.startsWith('http') ? path : `${API_BASE}${path}`;
+  const targetUrl = resolveApiUrl(path);
   const res = await fetch(targetUrl, { ...options, headers });
   const isAuthEndpoint =
-    path.startsWith('/api/auth/login') || path.startsWith('/api/auth/register');
+    path.startsWith('/api/auth/login') ||
+    path.startsWith('/api/auth/register') ||
+    path.startsWith('/api/auth/me');
+
   if (res.status === 401 && !isAuthEndpoint) {
     setToken(null);
     if (!window.location.pathname.startsWith('/login')) {
@@ -45,6 +64,9 @@ export async function apiFetch<T = unknown>(
   }
 
   if (!res.ok) {
+    if (res.status === 401 && path.startsWith('/api/auth/me')) {
+      setToken(null);
+    }
     let detail = `Request failed (${res.status})`;
     try {
       const errData = await res.json();
@@ -59,8 +81,8 @@ export async function apiFetch<T = unknown>(
 
 export function buildLiveWsUrl(): string {
   const token = getToken() || '';
-  if (API_BASE.startsWith('http://') || API_BASE.startsWith('https://')) {
-    const parsed = new URL(API_BASE);
+  if (ENV_API_URL.startsWith('http://') || ENV_API_URL.startsWith('https://')) {
+    const parsed = new URL(ENV_API_URL);
     const wsProto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
     return `${wsProto}//${parsed.host}/ws/live?token=${encodeURIComponent(token)}`;
   }
