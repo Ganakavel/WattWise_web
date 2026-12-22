@@ -1,7 +1,14 @@
 from datetime import datetime
+import math
+import random
 from typing import Any, Optional
 
-import numpy as np
+try:
+    import numpy as np
+    NUMPY_AVAILABLE = True
+except (ImportError, OSError):
+    np = None  # type: ignore[assignment]
+    NUMPY_AVAILABLE = False
 
 try:
     from sklearn.ensemble import RandomForestRegressor as _SklearnRandomForestRegressor
@@ -11,10 +18,108 @@ except (ImportError, OSError):
     SKLEARN_AVAILABLE = False
 
 
+class _PureDecisionTreeRegressor:
+    """Zero-dependency CART decision tree regressor for lightweight serverless runtimes."""
+
+    def __init__(self, max_depth: int = 6, min_samples_split: int = 2, rng: Optional[random.Random] = None) -> None:
+        self.max_depth = max_depth
+        self.min_samples_split = min_samples_split
+        self.rng = rng or random.Random(42)
+        self.tree_: dict[str, Any] = {}
+
+    @staticmethod
+    def _variance(vals: list[float]) -> float:
+        n = len(vals)
+        if n <= 1:
+            return 0.0
+        mean = sum(vals) / n
+        return sum((v - mean) ** 2 for v in vals) / n
+
+    def _build(self, X: list[list[float]], y: list[float], depth: int) -> dict[str, Any]:
+        if depth >= self.max_depth or len(y) < self.min_samples_split or len(set(y)) <= 1:
+            return {"leaf": True, "value": sum(y) / len(y)}
+
+        n_samples = len(X)
+        n_features = len(X[0])
+        k_features = max(1, int(math.sqrt(n_features)))
+        feat_indices = self.rng.sample(range(n_features), k_features)
+
+        best_mse = float("inf")
+        best_feat = None
+        best_thresh = None
+
+        for feat in feat_indices:
+            vals = sorted({row[feat] for row in X})
+            if len(vals) < 2:
+                continue
+            for i in range(len(vals) - 1):
+                thresh = (vals[i] + vals[i + 1]) / 2.0
+                y_l = [y[r] for r in range(n_samples) if X[r][feat] <= thresh]
+                y_r = [y[r] for r in range(n_samples) if X[r][feat] > thresh]
+                if not y_l or not y_r:
+                    continue
+                mse = (len(y_l) * self._variance(y_l) + len(y_r) * self._variance(y_r)) / n_samples
+                if mse < best_mse:
+                    best_mse = mse
+                    best_feat = feat
+                    best_thresh = thresh
+
+        if best_feat is None or best_thresh is None:
+            return {"leaf": True, "value": sum(y) / len(y)}
+
+        left_idx = [r for r in range(n_samples) if X[r][best_feat] <= best_thresh]
+        right_idx = [r for r in range(n_samples) if X[r][best_feat] > best_thresh]
+        return {
+            "leaf": False,
+            "feature": best_feat,
+            "threshold": best_thresh,
+            "left": self._build([X[r] for r in left_idx], [y[r] for r in left_idx], depth + 1),
+            "right": self._build([X[r] for r in right_idx], [y[r] for r in right_idx], depth + 1),
+        }
+
+    def fit(self, X: list[list[float]], y: list[float]) -> "_PureDecisionTreeRegressor":
+        self.tree_ = self._build(X, y, 0)
+        return self
+
+    def _predict_row(self, row: list[float], node: dict[str, Any]) -> float:
+        if node["leaf"]:
+            return float(node["value"])
+        if row[node["feature"]] <= node["threshold"]:
+            return self._predict_row(row, node["left"])
+        return self._predict_row(row, node["right"])
+
+    def predict(self, X: list[list[float]]) -> list[float]:
+        return [self._predict_row(row, self.tree_) for row in X]
+
+
+class _PurePythonRandomForestRegressor:
+    """Bootstrap-aggregated Random Forest fallback requiring only the Python standard library."""
+
+    def __init__(self, n_estimators: int = 120, random_state: int = 42) -> None:
+        self.n_estimators = n_estimators
+        self.random_state = random_state
+        self.trees: list[_PureDecisionTreeRegressor] = []
+
+    def fit(self, X: list[list[float]], y: list[float]) -> "_PurePythonRandomForestRegressor":
+        rng = random.Random(self.random_state)
+        self.trees = []
+        n = len(y)
+        for _ in range(self.n_estimators):
+            idx = [rng.randrange(n) for _ in range(n)]
+            tree = _PureDecisionTreeRegressor(max_depth=6, rng=rng)
+            tree.fit([X[i] for i in idx], [y[i] for i in idx])
+            self.trees.append(tree)
+        return self
+
+    def predict(self, X: list[list[float]]) -> list[float]:
+        tree_preds = [t.predict(X) for t in self.trees]
+        return [sum(tp[col] for tp in tree_preds) / len(tree_preds) for col in range(len(X))]
+
+
 class _NumpyDecisionTreeRegressor:
     """CART decision tree regressor used only when OS policy blocks sklearn .pyd DLLs."""
 
-    def __init__(self, max_depth: int = 6, min_samples_split: int = 2, rng: Optional[np.random.Generator] = None) -> None:
+    def __init__(self, max_depth: int = 6, min_samples_split: int = 2, rng: Any = None) -> None:
         self.max_depth = max_depth
         self.min_samples_split = min_samples_split
         self.rng = rng or np.random.default_rng(42)
@@ -63,18 +168,18 @@ class _NumpyDecisionTreeRegressor:
             "right": self._build(X[~left_mask], y[~left_mask], depth + 1),
         }
 
-    def fit(self, X: np.ndarray, y: np.ndarray) -> "_NumpyDecisionTreeRegressor":
+    def fit(self, X: Any, y: Any) -> "_NumpyDecisionTreeRegressor":
         self.tree_ = self._build(X, y, 0)
         return self
 
-    def _predict_row(self, row: np.ndarray, node: dict[str, Any]) -> float:
+    def _predict_row(self, row: Any, node: dict[str, Any]) -> float:
         if node["leaf"]:
             return float(node["value"])
         if row[node["feature"]] <= node["threshold"]:
             return self._predict_row(row, node["left"])
         return self._predict_row(row, node["right"])
 
-    def predict(self, X: np.ndarray) -> np.ndarray:
+    def predict(self, X: Any) -> Any:
         return np.array([self._predict_row(row, self.tree_) for row in X], dtype=float)
 
 
@@ -86,7 +191,7 @@ class _NumpyRandomForestRegressor:
         self.random_state = random_state
         self.trees: list[_NumpyDecisionTreeRegressor] = []
 
-    def fit(self, X: np.ndarray, y: np.ndarray) -> "_NumpyRandomForestRegressor":
+    def fit(self, X: Any, y: Any) -> "_NumpyRandomForestRegressor":
         rng = np.random.default_rng(self.random_state)
         self.trees = []
         n = len(y)
@@ -97,13 +202,15 @@ class _NumpyRandomForestRegressor:
             self.trees.append(tree)
         return self
 
-    def predict(self, X: np.ndarray) -> np.ndarray:
+    def predict(self, X: Any) -> Any:
         preds = np.mean([t.predict(X) for t in self.trees], axis=0)
         return np.asarray(preds, dtype=float)
 
 
 RandomForestRegressor = (
-    _SklearnRandomForestRegressor if SKLEARN_AVAILABLE else _NumpyRandomForestRegressor
+    _SklearnRandomForestRegressor
+    if SKLEARN_AVAILABLE
+    else (_NumpyRandomForestRegressor if NUMPY_AVAILABLE else _PurePythonRandomForestRegressor)
 )
 
 
@@ -311,13 +418,16 @@ def compute_prediction(
             prev_avg = d_avg
 
         model = RandomForestRegressor(n_estimators=120, random_state=42)
-        model.fit(np.array(X, dtype=float), np.array(y, dtype=float))
-
         now_month = datetime.now().month
-        next_features = np.array(
-            [[days_in_cycle, now_month, now_month, n + 1, prev_avg]], dtype=float
-        )
-        daily_avg = float(model.predict(next_features)[0])
+        next_row = [[float(days_in_cycle), float(now_month), float(now_month), float(n + 1), float(prev_avg)]]
+        if SKLEARN_AVAILABLE or NUMPY_AVAILABLE:
+            model.fit(np.array(X, dtype=float), np.array(y, dtype=float))
+            daily_avg = float(model.predict(np.array(next_row, dtype=float))[0])
+        else:
+            X_float = [[float(v) for v in row] for row in X]
+            y_float = [float(v) for v in y]
+            model.fit(X_float, y_float)
+            daily_avg = float(model.predict(next_row)[0])
 
     daily_avg = round(max(0.0, daily_avg), 3)
     predicted_units = round(daily_avg * days_in_cycle, 2)

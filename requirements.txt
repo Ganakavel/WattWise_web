@@ -1,6 +1,6 @@
-# Minimal runtime dependencies for Vercel Python Serverless Functions (<250 MB limit).
-# backend/app/services/energy_engine.py automatically uses its pure-NumPy RandomForestRegressor
-# fallback when scikit-learn/scipy are omitted in serverless environments.
+# Minimal runtime dependencies for Vercel Python Serverless Functions (<45 MB unzipped).
+# backend/app/services/energy_engine.py automatically uses scikit-learn/numpy locally
+# and its pure-Python RandomForestRegressor fallback on lightweight serverless deployments.
 fastapi>=0.115.0,<1.0.0
 pydantic>=2.9.0,<3.0.0
 PyJWT>=2.9.0,<3.0.0
@@ -8,5 +8,4 @@ bcrypt>=4.2.0,<6.0.0
 python-dotenv>=1.0.1,<2.0.0
 python-multipart>=0.0.9,<1.0.0
 httpx>=0.27.0,<1.0.0
-numpy>=2.0.0,<3.0.0
 google-genai>=1.0.0
