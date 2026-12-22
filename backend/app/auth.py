@@ -1,3 +1,5 @@
+import os
+import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -23,14 +25,26 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, password_hash: str) -> bool:
-    return bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("utf-8"))
+    try:
+        return bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("utf-8"))
+    except ValueError:
+        return False
 
 
-def create_access_token(user_id: int, email: str) -> str:
+def create_access_token(
+    user_id: int,
+    email: str,
+    full_name: str = "WattWise User",
+    home_name: str = "My Tamil Nadu Home",
+    city: str = "Chennai",
+) -> str:
     now = datetime.now(timezone.utc)
     payload = {
         "sub": str(user_id),
         "email": email,
+        "name": full_name,
+        "home": home_name,
+        "city": city,
         "iat": now,
         "exp": now + timedelta(minutes=settings.JWT_EXPIRE_MINUTES),
     }
@@ -66,6 +80,37 @@ def get_current_user(
     payload = decode_access_token(credentials.credentials)
     user_id = int(payload["sub"])
     user = get_user_by_id(user_id)
+    if not user and os.getenv("VERCEL") and payload.get("email"):
+        # Serverless /tmp SQLite can start fresh after a cold start; rehydrate from verified JWT claims.
+        email = str(payload["email"]).strip().lower()
+        with get_db() as conn:
+            existing = conn.execute(
+                "SELECT * FROM users WHERE email = ?", (email,)
+            ).fetchone()
+            if existing:
+                user = dict(existing)
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO users (
+                        id, email, password_hash, full_name, home_name, city,
+                        meter_api_key, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        user_id,
+                        email,
+                        hash_password(secrets.token_urlsafe(16)),
+                        str(payload.get("name") or "WattWise User"),
+                        str(payload.get("home") or "My Tamil Nadu Home"),
+                        str(payload.get("city") or "Chennai"),
+                        f"ww_{secrets.token_hex(16)}",
+                        now_ist_iso(),
+                    ),
+                )
+        if not user:
+            user = get_user_by_id(user_id)
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

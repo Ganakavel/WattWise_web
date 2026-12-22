@@ -923,7 +923,13 @@ def register(req: RegisterRequest) -> dict[str, Any]:
 
     user = get_user_by_id(int(user_id))
     assert user is not None
-    token = create_access_token(user["id"], user["email"])
+    token = create_access_token(
+        user["id"],
+        user["email"],
+        full_name=user["full_name"],
+        home_name=user["home_name"],
+        city=user["city"],
+    )
     return {"access_token": token, "token_type": "bearer", "user": _serialize_user(user)}
 
 
@@ -938,7 +944,13 @@ def login(req: LoginRequest) -> dict[str, Any]:
             detail="Invalid email or password",
         )
     user = dict(row)
-    token = create_access_token(user["id"], user["email"])
+    token = create_access_token(
+        user["id"],
+        user["email"],
+        full_name=user["full_name"],
+        home_name=user["home_name"],
+        city=user["city"],
+    )
     return {"access_token": token, "token_type": "bearer", "user": _serialize_user(user)}
 
 

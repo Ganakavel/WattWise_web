@@ -34,7 +34,9 @@ export async function apiFetch<T = unknown>(
 
   const targetUrl = path.startsWith('http') ? path : `${API_BASE}${path}`;
   const res = await fetch(targetUrl, { ...options, headers });
-  if (res.status === 401) {
+  const isAuthEndpoint =
+    path.startsWith('/api/auth/login') || path.startsWith('/api/auth/register');
+  if (res.status === 401 && !isAuthEndpoint) {
     setToken(null);
     if (!window.location.pathname.startsWith('/login')) {
       window.location.href = '/login';
